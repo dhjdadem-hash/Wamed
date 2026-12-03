@@ -24,6 +24,23 @@ jobs:
             unzip -o "$Z" -d proj
             echo "PROJ=proj" >> "$GITHUB_ENV"
           fi
+      - name: Put the hand reader and the 3D library inside the app (so it works with no Internet)
+        working-directory: ${{ env.PROJ }}
+        run: |
+          set -e
+          A=app/src/main/assets
+          V=0.10.14
+          B=https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@$V
+          mkdir -p $A/mediapipe/wasm $A/libs
+          curl -fL --retry 3 -o $A/mediapipe/vision_bundle.mjs $B/vision_bundle.mjs
+          for f in $(curl -fsL "https://data.jsdelivr.com/v1/package/npm/@mediapipe/tasks-vision@$V/flat" | python3 -c "import sys,json; print(' '.join(x['name'][1:] for x in json.load(sys.stdin)['files'] if x['name'].startswith('/wasm/')))"); do
+            curl -fL --retry 3 -o "$A/mediapipe/$f" "$B/$f"
+          done
+          ls $A/mediapipe/wasm/*.wasm > /dev/null
+          curl -fL --retry 3 -o $A/mediapipe/gesture_recognizer.task https://storage.googleapis.com/mediapipe-models/gesture_recognizer/gesture_recognizer/float16/1/gesture_recognizer.task
+          curl -fL --retry 3 -o $A/libs/three.min.js https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js
+          for f in $A/mediapipe/vision_bundle.mjs $A/mediapipe/gesture_recognizer.task $A/libs/three.min.js; do test -s "$f"; done
+          ls -la $A/mediapipe $A/mediapipe/wasm $A/libs
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
