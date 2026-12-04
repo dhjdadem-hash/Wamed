@@ -1,13 +1,16 @@
 name: Build APK
+
 on:
   push:
   workflow_dispatch:
+
 jobs:
   apk:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Find and unpack the project
+
+      - name: Find and unpack wamd-android.zip
         run: |
           echo "Files in the repository:"
           find . -path ./.git -prune -o -type f -print | head -40
@@ -24,7 +27,76 @@ jobs:
             unzip -o "$Z" -d proj
             echo "PROJ=proj" >> "$GITHUB_ENV"
           fi
-      - name: Put the hand reader and the 3D library inside the app (so it works with no Internet)
+
+      - name: Configure English Name, FR/EN Localization, Day/Night & Icon (No Stretch)
+        working-directory: ${{ env.PROJ }}
+        run: |
+          set -e
+          RES="app/src/main/res"
+
+          # 1) التأكد من الاسم الإنجليزي ودعم الفرنسية والإنجليزية على مستوى أندرويد
+          mkdir -p "$RES/values" "$RES/values-en" "$RES/values-fr"
+          cat << 'EOF' > "$RES/values/strings.xml"
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string name="app_name">Wamd</string>
+          </resources>
+          EOF
+          cp "$RES/values/strings.xml" "$RES/values-en/strings.xml"
+          cp "$RES/values/strings.xml" "$RES/values-fr/strings.xml"
+
+          # 2) تفعيل الثيم النهاري والليلي في النظام (متوافق مع minSdk 29)
+          cat << 'EOF' > "$RES/values/styles.xml"
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <style name="Theme.Wamd" parent="android:Theme.DeviceDefault.DayNight.NoActionBar">
+                  <item name="android:windowFullscreen">true</item>
+                  <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
+                  <item name="android:forceDarkAllowed">true</item>
+              </style>
+          </resources>
+          EOF
+
+          # 3) إذا رفعت صورة icon.png في المستودع يتم تحويلها لأيقونة مربعة بدون تطاول؛ وإلا تبقى أيقونة Wamd التكيفية النهارية/الليلية
+          if [ -f "icon.png" ] || [ -f "../icon.png" ]; then
+            python3 -m pip install --quiet pillow
+            python3 - << 'PYEOF'
+          import os
+          from PIL import Image, ImageOps
+
+          src = "icon.png" if os.path.isfile("icon.png") else "../icon.png"
+          img = Image.open(src).convert("RGBA")
+          res = "app/src/main/res"
+
+          def fit_square(im, size, scale=0.92):
+              canvas = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+              target = int(size * scale)
+              fitted = ImageOps.contain(im, (target, target), method=Image.Resampling.LANCZOS)
+              canvas.paste(fitted, ((size - fitted.width) // 2, (size - fitted.height) // 2), fitted)
+              return canvas
+
+          for folder, px in [("mipmap-mdpi", 48), ("mipmap-hdpi", 72), ("mipmap-xhdpi", 96), ("mipmap-xxhdpi", 144), ("mipmap-xxxhdpi", 192)]:
+              out = os.path.join(res, folder)
+              os.makedirs(out, exist_ok=True)
+              fit_square(img, px, 0.92).save(os.path.join(out, "ic_launcher.png"))
+
+          os.makedirs(os.path.join(res, "mipmap-xxxhdpi"), exist_ok=True)
+          fit_square(img, 432, 0.62).save(os.path.join(res, "mipmap-xxxhdpi", "ic_launcher_foreground.png"))
+          anydpi = os.path.join(res, "mipmap-anydpi-v26")
+          os.makedirs(anydpi, exist_ok=True)
+          xml = '''<?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@color/ic_bg_a"/>
+              <foreground android:drawable="@mipmap/ic_launcher_foreground"/>
+          </adaptive-icon>
+          '''
+          for name in ("ic_launcher.xml", "ic_launcher_round.xml"):
+              with open(os.path.join(anydpi, name), "w") as f:
+                  f.write(xml.strip() + "\n")
+          PYEOF
+          fi
+
+      - name: Put the hand reader and the 3D library inside the app (ready on entry)
         working-directory: ${{ env.PROJ }}
         run: |
           set -e
@@ -32,25 +104,35 @@ jobs:
           V=0.10.14
           B=https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@$V
           mkdir -p $A/mediapipe/wasm $A/libs
+
           curl -fL --retry 3 -o $A/mediapipe/vision_bundle.mjs $B/vision_bundle.mjs
-          for f in $(curl -fsL "https://data.jsdelivr.com/v1/package/npm/@mediapipe/tasks-vision@$V/flat" | python3 -c "import sys,json; print(' '.join(x['name'][1:] for x in json.load(sys.stdin)['files'] if x['name'].startswith('/wasm/')))"); do
+          for f in $(curl -fsL "https://data.jsdelivr.net/v1/package/npm/@mediapipe/tasks-vision@$V/flat" | python3 -c "import sys,json; print(' '.join(x['name'][1:] for x in json.load(sys.stdin)['files'] if x['name'].startswith('/wasm/')))"); do
             curl -fL --retry 3 -o "$A/mediapipe/$f" "$B/$f"
           done
           ls $A/mediapipe/wasm/*.wasm > /dev/null
+
           curl -fL --retry 3 -o $A/mediapipe/gesture_recognizer.task https://storage.googleapis.com/mediapipe-models/gesture_recognizer/gesture_recognizer/float16/1/gesture_recognizer.task
+          curl -fL --retry 3 -o $A/mediapipe/hand_landmarker.task https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task
           curl -fL --retry 3 -o $A/libs/three.min.js https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js
-          for f in $A/mediapipe/vision_bundle.mjs $A/mediapipe/gesture_recognizer.task $A/libs/three.min.js; do test -s "$f"; done
+
+          for f in $A/mediapipe/vision_bundle.mjs $A/mediapipe/gesture_recognizer.task $A/mediapipe/hand_landmarker.task $A/libs/three.min.js; do
+            test -s "$f"
+          done
           ls -la $A/mediapipe $A/mediapipe/wasm $A/libs
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 17
+
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.9
+
       - name: Build
         working-directory: ${{ env.PROJ }}
         run: gradle assembleDebug --no-daemon
+
       - uses: actions/upload-artifact@v4
         with:
           name: wamd-apk
