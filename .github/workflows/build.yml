@@ -55,4 +55,3 @@ jobs:
         with:
           name: wamd-apk
           path: ${{ env.PROJ }}/app/build/outputs/apk/debug/app-debug.apk
-          
